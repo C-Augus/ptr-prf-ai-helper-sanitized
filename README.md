@@ -1,80 +1,81 @@
-# PRF – Autoatendimento com IA (eDAT por voz)
+﻿# PRF – AI Self-Service (Voice-Based eDAT)
 
-Agente de voz em tempo real que conduz o registro da Declaração de Acidente de Trânsito (eDAT) seguindo um roteiro fixo ([server/prompt.mjs](server/prompt.mjs)). Não há base de conhecimento: o comportamento vem inteiramente do roteiro. Uso demonstrativo.
+A real-time voice agent that guides users through filing a traffic accident declaration (eDAT) by following a fixed script ([server/prompt.mjs](server/prompt.mjs)). There is no knowledge base: the agent's behavior is defined entirely by the script. For demonstration purposes.
 
-## Arquitetura
+## Architecture
 
 ```
-Navegador (Next.js exportado estático)
-   │  áudio PCM16 24 kHz + comandos de turno (push-to-talk)
+Browser (statically exported Next.js app)
+   │  PCM16 audio at 24 kHz + turn controls (push-to-talk)
    ▼
 Container App  ── server/server.mjs
-   │  • entrega o front estático (./out)
-   │  • WebSocket /realtime: injeta roteiro, voz e transcrição e repassa ao Azure OpenAI
-   │  • autentica com managed identity (sem chaves no navegador nem no servidor)
+   │  • serves the static frontend (./out)
+   │  • WebSocket /realtime: injects the script, voice, and transcription settings
+   │    and forwards events to Azure OpenAI
+   │  • authenticates using managed identity (no keys in the browser or server)
    ▼
-Azure OpenAI (eastus2) ── API Realtime GA /openai/v1/realtime
-   • gpt-realtime-2.1          → conversa por voz
-   • gpt-4o-mini-transcribe    → transcrição da fala do usuário
+Azure OpenAI (eastus2) ── Realtime GA API /openai/v1/realtime
+   • gpt-realtime-2.1          → voice conversation
+   • gpt-4o-mini-transcribe    → user speech transcription
 ```
 
-O servidor só repassa ao modelo os eventos de áudio e turno vindos do navegador (`input_audio_buffer.*`, `response.create` e `response.cancel`). Assim, o cliente não consegue trocar o roteiro.
+The server only forwards audio and turn events from the browser to the model (`input_audio_buffer.*`, `response.create`, and `response.cancel`). This prevents the client from replacing the script.
 
-### Por que a versão anterior parou
+### Why the previous version stopped working
 
-- O modelo `gpt-4o-realtime-preview` foi aposentado pela Azure, e deployments com ele ficam `Disabled`.
-- O protocolo *preview* (`/openai/realtime?api-version=2024-10-01-preview`, usado pelo `rt-client` 0.5) foi substituído pela API GA (`/openai/v1/realtime`). Ela muda o formato da sessão (`session.type`, `audio.input`/`audio.output`) e o nome dos eventos (`response.output_audio.delta`, `response.output_audio_transcript.delta` etc.).
-- A API key ia embutida no bundle do navegador (`NEXT_PUBLIC_API_KEY`). Agora a autenticação é por managed identity, feita no servidor.
+- Azure retired the `gpt-4o-realtime-preview` model, leaving its deployments `Disabled`.
+- The *preview* protocol (`/openai/realtime?api-version=2024-10-01-preview`, used by `rt-client` 0.5) was replaced by the GA API (`/openai/v1/realtime`). It changes the session format (`session.type`, `audio.input`/`audio.output`) and event names (`response.output_audio.delta`, `response.output_audio_transcript.delta`, etc.).
+- The API key was embedded in the browser bundle (`NEXT_PUBLIC_API_KEY`). Authentication now takes place on the server using managed identity.
 
-## Deploy (azd)
+## Deployment (azd)
 
-Pré-requisitos: [Azure Developer CLI](https://aka.ms/azd) e acesso de Owner no grupo de recursos. Não precisa de Docker local, porque o build da imagem roda no ACR.
+Prerequisites: [Azure Developer CLI](https://aka.ms/azd) and Owner access to the resource group. Docker is not required locally because the image is built in ACR.
 
 ```bash
 azd auth login
-azd env new <nome-do-ambiente> --subscription <SUBSCRIPTION_ID> --location eastus
-azd env set AZURE_RESOURCE_GROUP <nome-do-resource-group>
+azd env new <environment-name> --subscription <SUBSCRIPTION_ID> --location eastus
+azd env set AZURE_RESOURCE_GROUP <resource-group-name>
 azd up
 ```
 
-Ao final, o `azd` mostra a URL pública (`WEB_URI`). O deploy é feito no escopo do grupo de recursos, que já precisa existir.
+Once deployment finishes, `azd` displays the public URL (`WEB_URI`). Deployment is scoped to the resource group, which must already exist.
 
-Recursos criados no RG: Log Analytics, Container Registry (Basic), Container Apps Environment + Container App, identidade gerenciada e Azure OpenAI (em `eastus2`, porque `eastus` não oferece os modelos realtime).
+Resources created in the resource group: Log Analytics, Container Registry (Basic), Container Apps Environment + Container App, managed identity, and Azure OpenAI (in `eastus2`, because `eastus` does not offer the realtime models).
 
-### Configuração (`azd env set NOME valor`, depois `azd provision`)
+### Configuration (`azd env set NAME value`, then `azd provision`)
 
-| Variável | Padrão | Uso |
+| Variable | Default | Purpose |
 |---|---|---|
-| `AZURE_OPENAI_LOCATION` | `eastus2` | Região do Azure OpenAI (`eastus2` ou `swedencentral`) |
-| `AZURE_OPENAI_REALTIME_MODEL` / `_VERSION` | `gpt-realtime-2.1` / `2026-07-07` | Modelo de conversa |
-| `AZURE_OPENAI_REALTIME_DEPLOYMENT_CAPACITY` | `10` | Capacidade do deployment realtime |
-| `AZURE_OPENAI_TRANSCRIPTION_MODEL` / `_VERSION` | `gpt-4o-mini-transcribe` / `2025-12-15` | Transcrição da fala do usuário |
-| `AZURE_OPENAI_REALTIME_VOICE` | `marin` | Voz do agente (`cedar` é a alternativa masculina) |
-| `AZURE_CONTAINER_APP_MIN_REPLICAS` | `1` | `0` reduz custo, com cold start no primeiro acesso |
-| `NEXT_PUBLIC_REDIRECT_URL` | (vazio) | URL para onde o usuário é redirecionado ao fim do roteiro (ex.: agente de avatar D-ID). Lida no build do front |
+| `AZURE_OPENAI_LOCATION` | `eastus2` | Azure OpenAI region (`eastus2` or `swedencentral`) |
+| `AZURE_OPENAI_REALTIME_MODEL` / `_VERSION` | `gpt-realtime-2.1` / `2026-07-07` | Conversation model |
+| `AZURE_OPENAI_REALTIME_DEPLOYMENT_CAPACITY` | `10` | Realtime deployment capacity |
+| `AZURE_OPENAI_TRANSCRIPTION_MODEL` / `_VERSION` | `gpt-4o-mini-transcribe` / `2025-12-15` | User speech transcription |
+| `AZURE_OPENAI_REALTIME_VOICE` | `marin` | Agent voice (`cedar` is the male alternative) |
+| `AZURE_CONTAINER_APP_MIN_REPLICAS` | `1` | `0` reduces costs, with a cold start on the first request |
+| `NEXT_PUBLIC_REDIRECT_URL` | (empty) | URL to redirect the user to at the end of the script (e.g., a D-ID avatar agent). Read at frontend build time |
 
-Os modelos são aposentados periodicamente. Confira a [agenda de aposentadoria](https://learn.microsoft.com/azure/foundry/openai/concepts/model-retirement-schedule) e, quando for preciso, troque o modelo pelas variáveis acima.
+Models are retired periodically. Check the [retirement schedule](https://learn.microsoft.com/azure/foundry/openai/concepts/model-retirement-schedule) and update the model using the variables above when needed.
 
-## Desenvolvimento local
+## Local Development
 
 ```bash
 npm install
-azd env get-values > .env   # endpoint e nomes dos deployments (veja .env.example)
-npm run build               # gera ./out
-npm start                   # http://localhost:3000
+azd env get-values > .env   # endpoint and deployment names (see .env.example)
+npm run build              # generates ./out
+npm start                  # http://localhost:3000
 ```
 
-Localmente, o servidor autentica com a sessão do `azd auth login`. O provisionamento dá ao seu usuário o papel *Cognitive Services OpenAI User* no Azure OpenAI. `npm run dev` sobe só a interface (sem o `/realtime`).
+Locally, the server authenticates using the `azd auth login` session. Provisioning grants your user the *Cognitive Services OpenAI User* role on Azure OpenAI. `npm run dev` starts only the frontend (without `/realtime`).
 
-## Estrutura
+## Project Structure
 
 ```
-server/server.mjs      # servidor HTTP + proxy WebSocket /realtime
-server/prompt.mjs      # roteiro do agente
+server/server.mjs      # HTTP server + /realtime WebSocket proxy
+server/prompt.mjs      # agent script
 src/app/chat-interface.tsx
-src/lib/realtime.ts    # cliente do protocolo Realtime GA (via proxy)
-src/lib/audio.ts       # captura e reprodução PCM16 24 kHz
+src/lib/realtime.ts    # Realtime GA protocol client (via proxy)
+src/lib/audio.ts       # PCM16 audio capture and playback at 24 kHz
 public/audio-processor.js
-infra/                 # Bicep (escopo de grupo de recursos)
+infra/                # Bicep (resource group scope)
 azure.yaml
 ```
